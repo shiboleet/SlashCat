@@ -210,12 +210,12 @@ local function BuildOptions()
     AddPowerMode(frame, "off", "Off", 32, -350,
         "Never leave Cat Form automatically.")
     AddPowerMode(frame, "normal", "Normal", 170, -350,
-        "Shift at 20 energy or less, retaining enough mana for two Cat Form casts.")
+        "Cast Reshift at 20 energy or less, retaining enough mana for two shifts when available.")
     AddPowerMode(frame, "aggressive", "Aggressive", 345, -350,
-        "Shift at 39 energy or less, retaining enough mana for one Cat Form cast.")
+        "Cast Reshift at 39 energy or less, retaining enough mana for one shift when available.")
     Options.powerStatus = AddLabel(frame, "off", 34, -379, 540, "GameFontHighlightSmall", { 0.95, 0.82, 0.25 })
     local powerNote = AddLabel(frame,
-        "Power shifting requires hidden druid-mana data (SuperWoW). It never replaces Cat Form while prowling, clearcasting, out of combat, or without a safe mana reserve.",
+        "Power shifting requires the Reshift ability. It casts Reshift directly and never runs while prowling, clearcasting, or out of combat. Hidden mana data adds a reserve guard when available.",
         34, -397, 540, "GameFontHighlightSmall", { 0.72, 0.72, 0.72 })
     powerNote:SetHeight(28)
 

@@ -191,8 +191,8 @@ local function GetEnergyCost(name)
 end
 
 -- SuperWoW exposes hidden druid mana as the second return value while
--- shapeshifted. Plain 1.12 exposes only energy, in which case power shifting
--- must stay disabled rather than risk stranding the player in caster form.
+-- shapeshifted. Reshift remains safe on plain 1.12 because it completes the
+-- shift atomically; this data only adds an optional mana-reserve guard.
 local function GetDruidMana()
     local _, mana = UnitMana("player")
     local _, maxMana = UnitManaMax("player")
@@ -361,10 +361,8 @@ local IMMUNE_HOLD_SECS = 5
 local CAST_SETTLE_SECS = 0.35
 local EARLY_BITE_MARGIN = 1.05
 local CastSettle = { name = nil, spell = nil, time = 0 }
-local PendingPowerShift = { time = 0, warned = false }
 local POWER_SHIFT_NORMAL_ENERGY = 20
 local POWER_SHIFT_AGGRESSIVE_ENERGY = 39
-local POWER_SHIFT_PENDING_SECS = 8
 local SettleSpells = {
     ["Claw"] = true, ["Shred"] = true, ["Ferocious Bite"] = true,
     ["Rake"] = true, ["Rip"] = true, ["Ravage"] = true, ["Pounce"] = true,
@@ -866,25 +864,24 @@ local function HaveValidTarget()
 end
 
 local function PowerShiftStatusText()
-    local _, _, supported = GetDruidMana()
     local mode = QCV and QCV.PowerShiftMode or "off"
     if mode == "off" then
         return "off"
     end
-    if not supported then
-        return mode .. " (waiting for SuperWoW druid-mana data)"
+    if not Known("Reshift") then
+        return mode .. " (Reshift not learned)"
     end
-    local cost = GetManaCost("Cat Form")
-    if not cost then
-        return mode .. " (Cat Form mana cost unavailable)"
+    local cost = GetManaCost("Reshift")
+    if cost then
+        return mode .. " (Reshift, " .. cost .. " mana / shift)"
     end
-    return mode .. " (" .. cost .. " mana / shift)"
+    return mode .. " (Reshift ready)"
 end
 
 local function TryPowerShift(energy)
     local mode = QCV.PowerShiftMode
     if mode == "off" or not InCatForm() or PlayerBuffSearch("Prowl")
-        or not UnitAffectingCombat("player") or PendingPowerShift.time > 0 then
+        or not UnitAffectingCombat("player") then
         return false
     end
     local threshold = mode == "aggressive"
@@ -893,42 +890,22 @@ local function TryPowerShift(energy)
     if energy > threshold or PlayerBuffSearch("Clearcasting") then
         return false
     end
-    local mana, _, supported = GetDruidMana()
-    if not supported then
-        if not PendingPowerShift.warned then
-            Debug("power shifting paused: hidden druid mana is unavailable on this client")
-            PendingPowerShift.warned = true
+    if not Known("Reshift") then
+        Debug("power shifting paused: Reshift is not learned")
+        return false
+    end
+    local cost = GetManaCost("Reshift")
+    if cost then
+        local mana, _, supported = GetDruidMana()
+        if supported then
+            local reserve = (mode == "normal") and cost * 2 or cost
+            if mana < reserve then
+                Debug("power shifting paused: need " .. reserve .. " mana (" .. mana .. " available)")
+                return false
+            end
         end
-        return false
     end
-    local cost = GetManaCost("Cat Form")
-    if not cost then
-        if not PendingPowerShift.warned then
-            Debug("power shifting paused: Cat Form mana cost could not be read")
-            PendingPowerShift.warned = true
-        end
-        return false
-    end
-    local reserve = (mode == "normal") and cost * 2 or cost
-    if mana < reserve then
-        Debug("power shifting paused: need " .. reserve .. " mana (" .. mana .. " available)")
-        return false
-    end
-    local catIndex = SpellIndex["Cat Form"]
-    if not catIndex then
-        return false
-    end
-    local start = GetSpellCooldown(catIndex, BOOKTYPE_SPELL)
-    if start > 0 then
-        return false
-    end
-    if TryCast("Cat Form", mode .. " power shift (leave form)") then
-        PendingPowerShift.time = GetTime()
-        PendingPowerShift.warned = false
-        Debug("power shift armed - next press returns to Cat Form")
-        return true
-    end
-    return false
+    return TryCast("Reshift", mode .. " power shift")
 end
 
 -- Attempt to cast; returns true when the rotation should stop for this press.
@@ -1499,8 +1476,6 @@ SlashCatRT = {
     Known = Known,
     OpenWoundsActive = OpenWoundsActive,
     OpenerFacingBlocked = OpenerFacingBlocked,
-    PendingPowerShift = PendingPowerShift,
-    POWER_SHIFT_PENDING_SECS = POWER_SHIFT_PENDING_SECS,
     PlayerBuffSearch = PlayerBuffSearch,
     PowerShiftStatusText = PowerShiftStatusText,
     TargetBuffFromList = TargetBuffFromList,
@@ -1528,23 +1503,13 @@ function SlashCat_DoRotation()
 
     -- form first: everything below assumes cat
     if not R.InCatForm() then
-        local powerShiftReturn = R.PendingPowerShift.time > 0
-            and GetTime() - R.PendingPowerShift.time <= R.POWER_SHIFT_PENDING_SECS
-        if (QCV.AutoForm or powerShiftReturn) and R.Known("Cat Form") then
+        if QCV.AutoForm and R.Known("Cat Form") then
             R.Debug("shifting into Cat Form")
             CastSpellByName("Cat Form")
-            if powerShiftReturn and R.InCatForm() then
-                R.PendingPowerShift.time = 0
-            end
         else
-            if R.PendingPowerShift.time > 0 then
-                R.PendingPowerShift.time = 0
-            end
             R.Warn("Not in Cat Form")
         end
         return
-    elseif R.PendingPowerShift.time > 0 then
-        R.PendingPowerShift.time = 0
     end
 
     -- target acquisition
@@ -1875,12 +1840,18 @@ local function PrintStatus()
         writeLine("  " .. cmd .. " = " .. OnOff(QCV[t[1]]) .. "  (" .. t[2] .. ")")
     end
     local known = {}
-    for _, s in ipairs({ "Claw", "Rake", "Rip", "Ferocious Bite", "Shred", "Ravage", "Pounce", "Tiger's Fury", "Faerie Fire (Feral)" }) do
+    for _, s in ipairs({ "Claw", "Rake", "Rip", "Ferocious Bite", "Shred", "Ravage", "Pounce",
+        "Tiger's Fury", "Faerie Fire (Feral)", "Reshift" }) do
         if Known(s) then
-            table.insert(known, s .. " (" .. GetEnergyCost(s) .. ")")
+            if s == "Reshift" then
+                local cost = GetManaCost(s)
+                table.insert(known, s .. " (" .. (cost and (cost .. " mana") or "mana cost unknown") .. ")")
+            else
+                table.insert(known, s .. " (" .. GetEnergyCost(s) .. " energy)")
+            end
         end
     end
-    writeLine("  Abilities (energy): " .. table.concat(known, ", "))
+    writeLine("  Abilities: " .. table.concat(known, ", "))
     local tal = {}
     for _, t in ipairs(TalentWatchList) do
         if TalentRank(t) > 0 then
@@ -2022,7 +1993,6 @@ function SlashCat_Command(msg)
     elseif cmd == "powershift" or cmd == "ps" then
         if rest == "off" or rest == "normal" or rest == "aggressive" then
             QCV.PowerShiftMode = rest
-            PendingPowerShift.warned = false
             writeLine("power shifting set to " .. rest .. " (" .. PowerShiftStatusText() .. ")")
         else
             writeLine("usage: /slashcat powershift off||normal||aggressive (current: " .. PowerShiftStatusText() .. ")")
@@ -2192,9 +2162,6 @@ EventFrame:SetScript("OnEvent", function()
             OpenerBlocked.name = nil
         end
     elseif event == "SPELLCAST_FAILED" or event == "SPELLCAST_INTERRUPTED" then
-        if PendingPowerShift.time > 0 and InCatForm() then
-            PendingPowerShift.time = 0
-        end
         if BleedCandidate.spell == "Faerie Fire (Feral)" then
             -- rejected cast (shield, LoS, range): back off instead of retrying
             -- every press, but never count it toward permanent immunity
