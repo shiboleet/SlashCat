@@ -3,6 +3,7 @@ SlashCatOptions = {}
 local Options = SlashCatOptions
 Options.controls = {}
 Options.powerButtons = {}
+Options.sliders = {}
 
 local function AddLabel(parent, text, x, y, width, font, color)
     local label = parent:CreateFontString(nil, "OVERLAY", font or "GameFontNormal")
@@ -93,7 +94,16 @@ local function RefreshPowerButtons()
     end
     if Options.ttdButton then
         local value = QCV.BleedMinTTD
-        Options.ttdButton:SetText(value == "auto" and "Bleed TTD: Auto" or "Bleed TTD: " .. value .. "s")
+        Options.ttdButton:SetText(value == "auto" and "TTD Auto" or "TTD Manual")
+    end
+end
+
+local function UpdateSliderText(slider, value)
+    local label = slider.label
+    if slider.auto and QCV[slider.key] == "auto" then
+        label:SetText(slider.title .. ": Auto")
+    else
+        label:SetText(slider.title .. ": " .. value .. (slider.suffix or ""))
     end
 end
 
@@ -104,11 +114,20 @@ function Options:Refresh()
     for _, control in ipairs(self.controls) do
         control:SetChecked(QCV[control.key] and 1 or nil)
     end
-    if self.finisherValue then
-        self.finisherValue:SetText(tostring(QCV.FinisherCP))
-        self.bleedHPValue:SetText(QCV.BleedMinHP .. "%")
-        self.ripCPValue:SetText(tostring(QCV.RipMinCP))
+    self.refreshing = true
+    for _, slider in ipairs(self.sliders) do
+        local value = QCV[slider.key]
+        if value == "auto" then
+            slider:SetValue(slider.low)
+            slider:Disable()
+            UpdateSliderText(slider, slider.low)
+        else
+            slider:Enable()
+            slider:SetValue(tonumber(value) or slider.low)
+            UpdateSliderText(slider, tonumber(value) or slider.low)
+        end
     end
+    self.refreshing = nil
     RefreshPowerButtons()
 end
 
@@ -130,18 +149,40 @@ local function AddPowerMode(parent, mode, text, x, y, tooltip)
     return button
 end
 
-local function AddStepper(parent, valueKey, low, high, x, y, suffix)
-    local value = AddLabel(parent, "", x + 32, y - 4, 58, "GameFontHighlight")
-    value:SetJustifyH("CENTER")
-    AddButton(parent, "-", x, y, 25, function()
-        QCV[valueKey] = math.max(low, (tonumber(QCV[valueKey]) or low) - 1)
-        Options:Refresh()
+local function AddSlider(parent, key, title, low, high, step, x, y, width, suffix, tooltip, auto)
+    local index = table.getn(Options.sliders) + 1
+    local slider = CreateFrame("Slider", "SlashCatOptionSlider" .. index, parent, "OptionsSliderTemplate")
+    slider:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+    slider:SetWidth(width or 240)
+    slider:SetMinMaxValues(low, high)
+    slider:SetValueStep(step)
+    local initial = QCV and QCV[key]
+    slider:SetValue(initial ~= "auto" and tonumber(initial) or low)
+    slider.key = key
+    slider.title = title
+    slider.low = low
+    slider.high = high
+    slider.suffix = suffix
+    slider.auto = auto
+    slider.label = getglobal(slider:GetName() .. "Text")
+    getglobal(slider:GetName() .. "Low"):SetText(tostring(low) .. (suffix or ""))
+    getglobal(slider:GetName() .. "High"):SetText(tostring(high) .. (suffix or ""))
+    slider:SetScript("OnValueChanged", function()
+        local value = math.floor(this:GetValue() / step + 0.5) * step
+        if this:GetValue() ~= value then
+            this:SetValue(value)
+            return
+        end
+        if not Options.refreshing and not (this.auto and QCV[this.key] == "auto") then
+            QCV[this.key] = value
+        end
+        UpdateSliderText(this, value)
     end)
-    AddButton(parent, "+", x + 96, y, 25, function()
-        QCV[valueKey] = math.min(high, (tonumber(QCV[valueKey]) or high) + 1)
-        Options:Refresh()
-    end)
-    return value
+    if tooltip then
+        SetTooltip(slider, title, tooltip)
+    end
+    table.insert(Options.sliders, slider)
+    return slider
 end
 
 local function BuildOptions()
@@ -152,7 +193,7 @@ local function BuildOptions()
     Options.frame = frame
     frame:SetFrameStrata("DIALOG")
     frame:SetWidth(610)
-    frame:SetHeight(590)
+    frame:SetHeight(660)
     frame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     frame:SetBackdrop({
         bgFile = "Interface\\Buttons\\WHITE8X8",
@@ -220,37 +261,41 @@ local function BuildOptions()
     powerNote:SetHeight(28)
 
     AddSection(frame, "ROTATION TUNING", 20, -438, 570)
-    AddLabel(frame, "Finisher CP", 30, -474, 100, "GameFontNormalSmall")
-    Options.finisherValue = AddStepper(frame, "FinisherCP", 1, 5, 125, -470)
-    AddLabel(frame, "Bleed HP floor", 285, -474, 110, "GameFontNormalSmall")
-    Options.bleedHPValue = AddStepper(frame, "BleedMinHP", 0, 100, 400, -470, "%")
-    AddLabel(frame, "Open Wounds Rip CP", 30, -507, 130, "GameFontNormalSmall")
-    Options.ripCPValue = AddStepper(frame, "RipMinCP", 1, 5, 165, -503)
-    Options.owButton = AddButton(frame, "Open Wounds: Auto", 305, -503, 132, function()
+    AddSlider(frame, "FinisherCP", "Finisher combo points", 1, 5, 1, 32, -477, 240, nil,
+        "Use Rip or Ferocious Bite when this many combo points are available. Higher values spend more GCDs building damage; lower values finish more often.")
+    AddSlider(frame, "BleedMinHP", "Bleed HP floor", 0, 100, 1, 318, -477, 240, "%",
+        "Do not apply Rip or Rake below this target health percentage until SlashCat has measured the target's time to die. 25% is conservative for short PvE fights. Set to 0 to allow bleeds at any health.")
+    AddSlider(frame, "RipMinCP", "Open Wounds Rip combo points", 1, 5, 1, 32, -535, 240, nil,
+        "In Open Wounds mode, apply Rip as soon as this many combo points are available. A lower value gets the Open Wounds Claw damage bonus active sooner; a higher value gives a longer Rip.")
+    AddSlider(frame, "BleedMinTTD", "Bleed time to die", 0, 60, 1, 318, -535, 190, "s",
+        "Skip bleeds when the measured fight time remaining is below this many seconds. 0 disables the time-to-die check. Auto derives the cutoff from each bleed's scanned tooltip duration.", true)
+    Options.owButton = AddButton(frame, "Open Wounds: Auto", 450, -586, 120, function()
         local mode = QCV.OWMode
         QCV.OWMode = (mode == "auto" and "on") or (mode == "on" and "off") or "auto"
         Options:Refresh()
     end)
-    Options.ttdButton = AddButton(frame, "Bleed TTD: Auto", 444, -503, 126, function()
+    Options.ttdButton = AddButton(frame, "TTD Auto", 318, -586, 110, function()
         if QCV.BleedMinTTD == "auto" then
             QCV.BleedMinTTD = 0
-        elseif QCV.BleedMinTTD < 60 then
-            QCV.BleedMinTTD = QCV.BleedMinTTD + 5
         else
             QCV.BleedMinTTD = "auto"
         end
         Options:Refresh()
     end)
+    SetTooltip(Options.ttdButton, "Bleed time-to-die mode",
+        "Auto uses each bleed's tooltip duration. Manual enables the slider so you can choose an exact 0-60 second cutoff.")
+    SetTooltip(Options.owButton, "Open Wounds mode",
+        "Cycles Auto, On, and Off. Auto activates the special Open Wounds rotation when the talent is detected.")
 
-    AddButton(frame, "Status", 30, -550, 84, function() SlashCat_Command("status") end)
-    AddButton(frame, "Defaults", 122, -550, 84, function()
+    AddButton(frame, "Status", 30, -620, 84, function() SlashCat_Command("status") end)
+    AddButton(frame, "Defaults", 122, -620, 84, function()
         SlashCat_Command("reset")
         Options:Refresh()
     end)
-    AddButton(frame, "Close", 506, -550, 84, function() frame:Hide() end)
+    AddButton(frame, "Close", 506, -620, 84, function() frame:Hide() end)
     AddLabel(frame,
         "Tooltip/talent scanning updates spell costs, bleed duration, and bite math for the current setup.",
-        216, -555, 280, "GameFontHighlightSmall", { 0.70, 0.77, 0.82 })
+        216, -625, 280, "GameFontHighlightSmall", { 0.70, 0.77, 0.82 })
 end
 
 function SlashCat_ToggleOptions()

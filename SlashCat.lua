@@ -12,7 +12,7 @@
     Usage: put "/slashcat" in a macro and mash it.
 ]]
 
-SlashCatData = { name = "SlashCat", version = "1.5.0" }
+SlashCatData = { name = "SlashCat", version = "1.5.1" }
 
 QCV = nil -- saved variables (SlashCatVariables), set up on VARIABLES_LOADED
 
