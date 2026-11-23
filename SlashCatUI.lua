@@ -193,7 +193,7 @@ local function BuildOptions()
     Options.frame = frame
     frame:SetFrameStrata("DIALOG")
     frame:SetWidth(610)
-    frame:SetHeight(660)
+    frame:SetHeight(685)
     frame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     frame:SetBackdrop({
         bgFile = "Interface\\Buttons\\WHITE8X8",
@@ -261,20 +261,20 @@ local function BuildOptions()
     powerNote:SetHeight(28)
 
     AddSection(frame, "ROTATION TUNING", 20, -438, 570)
-    AddSlider(frame, "FinisherCP", "Finisher combo points", 1, 5, 1, 32, -477, 240, nil,
+    AddSlider(frame, "FinisherCP", "Finisher combo points", 1, 5, 1, 32, -500, 240, nil,
         "Use Rip or Ferocious Bite when this many combo points are available. Higher values spend more GCDs building damage; lower values finish more often.")
-    AddSlider(frame, "BleedMinHP", "Bleed HP floor", 0, 100, 1, 318, -477, 240, "%",
+    AddSlider(frame, "BleedMinHP", "Bleed HP floor", 0, 100, 1, 318, -500, 240, "%",
         "Do not apply Rip or Rake below this target health percentage until SlashCat has measured the target's time to die. 25% is conservative for short PvE fights. Set to 0 to allow bleeds at any health.")
-    AddSlider(frame, "RipMinCP", "Open Wounds Rip combo points", 1, 5, 1, 32, -535, 240, nil,
+    AddSlider(frame, "RipMinCP", "Open Wounds Rip combo points", 1, 5, 1, 32, -560, 240, nil,
         "In Open Wounds mode, apply Rip as soon as this many combo points are available. A lower value gets the Open Wounds Claw damage bonus active sooner; a higher value gives a longer Rip.")
-    AddSlider(frame, "BleedMinTTD", "Bleed time to die", 0, 60, 1, 318, -535, 190, "s",
-        "Skip bleeds when the measured fight time remaining is below this many seconds. 0 disables the time-to-die check. Auto derives the cutoff from each bleed's scanned tooltip duration.", true)
-    Options.owButton = AddButton(frame, "Open Wounds: Auto", 450, -586, 120, function()
+    AddSlider(frame, "BleedMinTTD", "Minimum target lifetime", 0, 60, 1, 318, -560, 190, "s",
+        "Only apply Rip or Rake when SlashCat expects the target to stay alive this long. Example: 10s requires at least 10 seconds remaining. Use 0 to allow bleeds on targets of any expected lifetime. Auto chooses the requirement from each bleed's duration.", true)
+    Options.owButton = AddButton(frame, "Open Wounds: Auto", 450, -612, 120, function()
         local mode = QCV.OWMode
         QCV.OWMode = (mode == "auto" and "on") or (mode == "on" and "off") or "auto"
         Options:Refresh()
     end)
-    Options.ttdButton = AddButton(frame, "TTD Auto", 318, -586, 110, function()
+    Options.ttdButton = AddButton(frame, "TTD Auto", 318, -612, 110, function()
         if QCV.BleedMinTTD == "auto" then
             QCV.BleedMinTTD = 0
         else
@@ -283,19 +283,19 @@ local function BuildOptions()
         Options:Refresh()
     end)
     SetTooltip(Options.ttdButton, "Bleed time-to-die mode",
-        "Auto uses each bleed's tooltip duration. Manual enables the slider so you can choose an exact 0-60 second cutoff.")
+        "Auto is recommended and uses each bleed's duration. Manual enables the slider: for example, 10s means SlashCat only applies a bleed when it expects at least 10 seconds of fight time remain.")
     SetTooltip(Options.owButton, "Open Wounds mode",
         "Cycles Auto, On, and Off. Auto activates the special Open Wounds rotation when the talent is detected.")
 
-    AddButton(frame, "Status", 30, -620, 84, function() SlashCat_Command("status") end)
-    AddButton(frame, "Defaults", 122, -620, 84, function()
+    AddButton(frame, "Status", 30, -646, 84, function() SlashCat_Command("status") end)
+    AddButton(frame, "Defaults", 122, -646, 84, function()
         SlashCat_Command("reset")
         Options:Refresh()
     end)
-    AddButton(frame, "Close", 506, -620, 84, function() frame:Hide() end)
+    AddButton(frame, "Close", 506, -646, 84, function() frame:Hide() end)
     AddLabel(frame,
         "Tooltip/talent scanning updates spell costs, bleed duration, and bite math for the current setup.",
-        216, -625, 280, "GameFontHighlightSmall", { 0.70, 0.77, 0.82 })
+        216, -651, 280, "GameFontHighlightSmall", { 0.70, 0.77, 0.82 })
 end
 
 function SlashCat_ToggleOptions()
