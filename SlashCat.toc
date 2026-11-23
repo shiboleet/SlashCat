@@ -5,3 +5,4 @@
 ## SavedVariablesPerCharacter: SlashCatVariables
 
 SlashCat.lua
+SlashCatUI.lua

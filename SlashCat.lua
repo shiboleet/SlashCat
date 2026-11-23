@@ -12,7 +12,7 @@
     Usage: put "/slashcat" in a macro and mash it.
 ]]
 
-SlashCatData = { name = "SlashCat", version = "1.4.25" }
+SlashCatData = { name = "SlashCat", version = "1.5.0" }
 
 QCV = nil -- saved variables (SlashCatVariables), set up on VARIABLES_LOADED
 
@@ -36,6 +36,7 @@ local DQCV = {
     RipMinCP = 1,         -- Open Wounds mode: apply a missing Rip at this CP or more
     OWMode = "auto",      -- Open Wounds playstyle: "auto" (from talent), "on", "off"
     AutoImmune = true,    -- learn immunities/absorbs from the combat log
+    PowerShiftMode = "off", -- "off", "normal", or "aggressive"
 }
 
 -- Fallback energy costs (base 1.12 values) used only if tooltip parsing fails
@@ -62,10 +63,12 @@ local TalentWatchList = {
 local Talents = {}     -- talent name -> rank
 local SpellIndex = {}  -- spell name -> highest-rank spellbook index
 local CostCache = {}   -- spell name -> parsed energy cost
+local ManaCostCache = {} -- spell name -> parsed mana cost
 local DurationCache = {} -- spell name -> parsed effect duration (seconds)
 local DamageCache = {} -- spell name -> parsed direct damage estimates
 local DamageDebugDumped = {}
 local IsDruid = false
+local TryCast
 
 -- Hidden tooltip used to read buff/debuff/spell names and costs
 local Scanner = CreateFrame("GameTooltip", "SlashCat_ScanningTooltip", nil, "GameTooltipTemplate")
@@ -85,7 +88,9 @@ local function Debug(s)
 end
 
 local function Warn(s)
-    UIErrorsFrame:AddMessage(s, 1, 0.1, 0.1, 1, 2)
+    if UIErrorsFrame then
+        UIErrorsFrame:AddMessage(s, 1, 0.1, 0.1, 1, 2)
+    end
     Debug(s)
 end
 
@@ -94,6 +99,7 @@ end
 local function ScanSpellbook()
     SpellIndex = {}
     CostCache = {}
+    ManaCostCache = {}
     DurationCache = {}
     DamageCache = {}
     DamageDebugDumped = {}
@@ -117,6 +123,7 @@ local TalentsReady = false
 local function ScanTalents()
     Talents = {}
     CostCache = {}
+    ManaCostCache = {}
     DurationCache = {}
     DamageCache = {}
     DamageDebugDumped = {}
@@ -181,6 +188,45 @@ local function GetEnergyCost(name)
     end
     CostCache[name] = cost
     return cost
+end
+
+-- SuperWoW exposes hidden druid mana as the second return value while
+-- shapeshifted. Plain 1.12 exposes only energy, in which case power shifting
+-- must stay disabled rather than risk stranding the player in caster form.
+local function GetDruidMana()
+    local _, mana = UnitMana("player")
+    local _, maxMana = UnitManaMax("player")
+    if type(mana) == "number" and type(maxMana) == "number" and maxMana > 0 then
+        return mana, maxMana, true
+    end
+    return nil, nil, false
+end
+
+-- Read a spell's mana cost from the client's tooltip, just like energy costs.
+-- A missing cost is deliberately not treated as zero: the caller aborts.
+local function GetManaCost(name)
+    if ManaCostCache[name] ~= nil then
+        return ManaCostCache[name]
+    end
+    local idx = SpellIndex[name]
+    if idx then
+        Scanner:SetOwner(WorldFrame, "ANCHOR_NONE")
+        Scanner:ClearLines()
+        Scanner:SetSpell(idx, BOOKTYPE_SPELL)
+        for line = 1, 5 do
+            local fs = getglobal("SlashCat_ScanningTooltipTextLeft" .. line)
+            local text = fs and fs:GetText()
+            if text then
+                local _, _, cost = string.find(text, "^(%d+)%s+Mana")
+                if cost then
+                    ManaCostCache[name] = tonumber(cost)
+                    return ManaCostCache[name]
+                end
+            end
+        end
+    end
+    ManaCostCache[name] = false
+    return false
 end
 
 local FallbackDuration = { ["Rip"] = 12, ["Rake"] = 9 }
@@ -315,6 +361,10 @@ local IMMUNE_HOLD_SECS = 5
 local CAST_SETTLE_SECS = 0.35
 local EARLY_BITE_MARGIN = 1.05
 local CastSettle = { name = nil, spell = nil, time = 0 }
+local PendingPowerShift = { time = 0, warned = false }
+local POWER_SHIFT_NORMAL_ENERGY = 20
+local POWER_SHIFT_AGGRESSIVE_ENERGY = 39
+local POWER_SHIFT_PENDING_SECS = 8
 local SettleSpells = {
     ["Claw"] = true, ["Shred"] = true, ["Ferocious Bite"] = true,
     ["Rake"] = true, ["Rip"] = true, ["Ravage"] = true, ["Pounce"] = true,
@@ -815,9 +865,75 @@ local function HaveValidTarget()
         and not UnitIsDeadOrGhost("target")
 end
 
+local function PowerShiftStatusText()
+    local _, _, supported = GetDruidMana()
+    local mode = QCV and QCV.PowerShiftMode or "off"
+    if mode == "off" then
+        return "off"
+    end
+    if not supported then
+        return mode .. " (waiting for SuperWoW druid-mana data)"
+    end
+    local cost = GetManaCost("Cat Form")
+    if not cost then
+        return mode .. " (Cat Form mana cost unavailable)"
+    end
+    return mode .. " (" .. cost .. " mana / shift)"
+end
+
+local function TryPowerShift(energy)
+    local mode = QCV.PowerShiftMode
+    if mode == "off" or not InCatForm() or PlayerBuffSearch("Prowl")
+        or not UnitAffectingCombat("player") or PendingPowerShift.time > 0 then
+        return false
+    end
+    local threshold = mode == "aggressive"
+        and POWER_SHIFT_AGGRESSIVE_ENERGY
+        or POWER_SHIFT_NORMAL_ENERGY
+    if energy > threshold or PlayerBuffSearch("Clearcasting") then
+        return false
+    end
+    local mana, _, supported = GetDruidMana()
+    if not supported then
+        if not PendingPowerShift.warned then
+            Debug("power shifting paused: hidden druid mana is unavailable on this client")
+            PendingPowerShift.warned = true
+        end
+        return false
+    end
+    local cost = GetManaCost("Cat Form")
+    if not cost then
+        if not PendingPowerShift.warned then
+            Debug("power shifting paused: Cat Form mana cost could not be read")
+            PendingPowerShift.warned = true
+        end
+        return false
+    end
+    local reserve = (mode == "normal") and cost * 2 or cost
+    if mana < reserve then
+        Debug("power shifting paused: need " .. reserve .. " mana (" .. mana .. " available)")
+        return false
+    end
+    local catIndex = SpellIndex["Cat Form"]
+    if not catIndex then
+        return false
+    end
+    local start = GetSpellCooldown(catIndex, BOOKTYPE_SPELL)
+    if start > 0 then
+        return false
+    end
+    if TryCast("Cat Form", mode .. " power shift (leave form)") then
+        PendingPowerShift.time = GetTime()
+        PendingPowerShift.warned = false
+        Debug("power shift armed - next press returns to Cat Form")
+        return true
+    end
+    return false
+end
+
 -- Attempt to cast; returns true when the rotation should stop for this press.
 -- Real cooldowns (> GCD) skip the ability, mid-GCD waits quietly.
-local function TryCast(name, reason)
+TryCast = function(name, reason)
     local idx = SpellIndex[name]
     if not idx then
         return false
@@ -1373,7 +1489,9 @@ SlashCatRT = {
     EnsureAttacking = EnsureAttacking,
     FullImmunityBuffs = FullImmunityBuffs,
     GetBleedDuration = GetBleedDuration,
+    GetDruidMana = GetDruidMana,
     GetEnergyCost = GetEnergyCost,
+    GetManaCost = GetManaCost,
     HaveValidTarget = HaveValidTarget,
     IMMUNE_HOLD_SECS = IMMUNE_HOLD_SECS,
     ImmuneHold = ImmuneHold,
@@ -1381,7 +1499,10 @@ SlashCatRT = {
     Known = Known,
     OpenWoundsActive = OpenWoundsActive,
     OpenerFacingBlocked = OpenerFacingBlocked,
+    PendingPowerShift = PendingPowerShift,
+    POWER_SHIFT_PENDING_SECS = POWER_SHIFT_PENDING_SECS,
     PlayerBuffSearch = PlayerBuffSearch,
+    PowerShiftStatusText = PowerShiftStatusText,
     TargetBuffFromList = TargetBuffFromList,
     TargetHasDebuff = TargetHasDebuff,
     TargetTimeToDie = TargetTimeToDie,
@@ -1392,6 +1513,7 @@ SlashCatRT = {
     TryBuilder = TryBuilder,
     TryCast = TryCast,
     TryFaerieFire = TryFaerieFire,
+    TryPowerShift = TryPowerShift,
     TryTigersFury = TryTigersFury,
     Warn = Warn,
 }
@@ -1406,13 +1528,23 @@ function SlashCat_DoRotation()
 
     -- form first: everything below assumes cat
     if not R.InCatForm() then
-        if QCV.AutoForm and R.Known("Cat Form") then
+        local powerShiftReturn = R.PendingPowerShift.time > 0
+            and GetTime() - R.PendingPowerShift.time <= R.POWER_SHIFT_PENDING_SECS
+        if (QCV.AutoForm or powerShiftReturn) and R.Known("Cat Form") then
             R.Debug("shifting into Cat Form")
             CastSpellByName("Cat Form")
+            if powerShiftReturn and R.InCatForm() then
+                R.PendingPowerShift.time = 0
+            end
         else
+            if R.PendingPowerShift.time > 0 then
+                R.PendingPowerShift.time = 0
+            end
             R.Warn("Not in Cat Form")
         end
         return
+    elseif R.PendingPowerShift.time > 0 then
+        R.PendingPowerShift.time = 0
     end
 
     -- target acquisition
@@ -1568,6 +1700,7 @@ function SlashCat_DoRotation()
                 end
             else
                 R.Debug("pooling energy for Rake (" .. energy .. "/" .. R.GetEnergyCost("Rake") .. ")")
+                R.TryPowerShift(energy)
                 return
             end
         end
@@ -1582,6 +1715,7 @@ function SlashCat_DoRotation()
                 end
             else
                 R.Debug("pooling energy for Rip (" .. energy .. "/" .. R.GetEnergyCost("Rip") .. ")")
+                R.TryPowerShift(energy)
                 return
             end
         end
@@ -1602,6 +1736,7 @@ function SlashCat_DoRotation()
                     end
                 elseif energy < 80 then
                     R.Debug("pooling energy for Ferocious Bite (" .. energy .. "/" .. R.GetEnergyCost("Ferocious Bite") .. ")")
+                    R.TryPowerShift(energy)
                     return
                 end
             end
@@ -1611,6 +1746,7 @@ function SlashCat_DoRotation()
         if R.TryBuilder(targetName, energy, freecast, "builder (bleeds active)", ttd) then
             return
         end
+        R.TryPowerShift(energy)
 
         R.Debug("pooling energy (" .. energy .. "), " .. cp .. " CP")
         return
@@ -1644,6 +1780,7 @@ function SlashCat_DoRotation()
             end
         elseif energy < 80 then
             R.Debug("pooling energy for Ferocious Bite (" .. energy .. "/" .. R.GetEnergyCost("Ferocious Bite") .. ")")
+            R.TryPowerShift(energy)
             return
         end
     end
@@ -1658,6 +1795,7 @@ function SlashCat_DoRotation()
                 end
             else
                 R.Debug("pooling energy for Rip (" .. energy .. "/" .. R.GetEnergyCost("Rip") .. ")")
+                R.TryPowerShift(energy)
                 return
             end
         end
@@ -1668,12 +1806,14 @@ function SlashCat_DoRotation()
                 end
             elseif energy < 80 then
                 R.Debug("pooling energy for Ferocious Bite (" .. energy .. "/" .. R.GetEnergyCost("Ferocious Bite") .. ")")
+                R.TryPowerShift(energy)
                 return
             end
         end
         -- both finishers unavailable: fall through and dump energy if near cap
         if energy < 80 then
             R.Debug("at " .. cp .. " CP with no finisher available, pooling")
+            R.TryPowerShift(energy)
             return
         end
     end
@@ -1691,6 +1831,7 @@ function SlashCat_DoRotation()
     if R.TryBuilder(targetName, energy, false, "combo builder", ttd) then
         return
     end
+    R.TryPowerShift(energy)
 
     R.Debug("pooling energy (" .. energy .. "), " .. cp .. " CP")
 end
@@ -1724,6 +1865,7 @@ local function PrintStatus()
     writeLine("  Skip bleeds when target dies within |cffffd200" .. TTDCutoffText() .. "|r ('/slashcat bleedttd N||auto')")
     writeLine("  Open Wounds mode: |cffffd200" .. QCV.OWMode .. "|r -> " .. (OpenWoundsActive() and "|cff80ff80ACTIVE|r" or "|cffff8080inactive|r") .. ", talent rank " .. TalentRank("Open Wounds") .. " ('/slashcat ow')")
     writeLine("  Open Wounds Rip at |cffffd200" .. QCV.RipMinCP .. "+|r CP ('/slashcat ripcp N')")
+    writeLine("  Power shifting: |cffffd200" .. PowerShiftStatusText() .. "|r ('/slashcat powershift off||normal||aggressive')")
     local immuneCount = 0
     for _ in pairs(QCV.BleedImmuneMobs) do
         immuneCount = immuneCount + 1
@@ -1751,6 +1893,7 @@ end
 local function PrintHelp()
     writeLine(SlashCatData.name .. " " .. SlashCatData.version .. " - one-button feral cat DPS")
     writeLine("  |cffffd200/slashcat|r - cast the next-best cat ability (put this in a macro and spam it)")
+    writeLine("  |cffffd200/slashcat menu|r - open the visual settings menu")
     writeLine("  |cffffd200/slashcat status|r - show configuration, known abilities and talents")
     writeLine("  |cffffd200/slashcat cp N|r - use finishers at N combo points (1-5)")
     writeLine("  |cffffd200/slashcat nobleeds|r - toggle Rip, Rake and Pounce off; uses Ravage when known")
@@ -1758,6 +1901,7 @@ local function PrintHelp()
     writeLine("  |cffffd200/slashcat bleedttd N||auto|r - skip bleeds on targets dying within N seconds (auto = 75% of each bleed's own tooltip duration, 0 = off)")
     writeLine("  |cffffd200/slashcat ow [auto||on||off]|r - Open Wounds playstyle (bleeds buff Claw)")
     writeLine("  |cffffd200/slashcat ripcp N|r - CP needed for the early Rip in Open Wounds mode")
+    writeLine("  |cffffd200/slashcat powershift off||normal||aggressive|r - control optional mana-powered shifting")
     writeLine("  |cffffd200/slashcat buffs|r - list your buffs and the target's debuffs by name")
     writeLine("  |cffffd200/slashcat immunelist|r - mobs learned as inherently bleed-immune")
     writeLine("  |cffffd200/slashcat forget <name>|r - remove one mob from the bleed-immune list")
@@ -1814,6 +1958,12 @@ function SlashCat_Command(msg)
         PrintHelp()
     elseif cmd == "status" or cmd == "cfg" then
         PrintStatus()
+    elseif cmd == "menu" or cmd == "config" or cmd == "options" then
+        if SlashCat_ToggleOptions then
+            SlashCat_ToggleOptions()
+        else
+            writeLine("visual settings unavailable - reload the UI")
+        end
     elseif cmd == "buffs" then
         PrintUnitEffects()
     elseif cmd == "reset" then
@@ -1868,6 +2018,14 @@ function SlashCat_Command(msg)
             writeLine("Open Wounds mode: Rip applied at " .. n .. "+ combo points")
         else
             writeLine("usage: /slashcat ripcp <1-5>")
+        end
+    elseif cmd == "powershift" or cmd == "ps" then
+        if rest == "off" or rest == "normal" or rest == "aggressive" then
+            QCV.PowerShiftMode = rest
+            PendingPowerShift.warned = false
+            writeLine("power shifting set to " .. rest .. " (" .. PowerShiftStatusText() .. ")")
+        else
+            writeLine("usage: /slashcat powershift off||normal||aggressive (current: " .. PowerShiftStatusText() .. ")")
         end
     elseif cmd == "immunelist" then
         local names = {}
@@ -1940,7 +2098,7 @@ local function Initialise()
     end
     IsDruid = true
 
-    if not SlashCatVariables then
+    if type(SlashCatVariables) ~= "table" then
         SlashCatVariables = {}
     end
     QCV = SlashCatVariables
@@ -1949,8 +2107,34 @@ local function Initialise()
             QCV[k] = DQCV[k]
         end
     end
+    for _, key in ipairs({ "UseTigersFury", "UseFaerieFire", "UseRip", "UseRake",
+        "NoBleeds", "UseBite", "UseShred", "AutoTarget", "AutoAttack", "AutoForm",
+        "Verbose", "DebugMode", "AutoImmune" }) do
+        QCV[key] = (QCV[key] == true)
+    end
+    local function ClampInteger(key, low, high)
+        local value = tonumber(QCV[key])
+        if not value or value ~= value then
+            value = DQCV[key]
+        end
+        QCV[key] = math.max(low, math.min(high, math.floor(value)))
+    end
+    ClampInteger("FinisherCP", 1, 5)
+    ClampInteger("BleedMinHP", 0, 100)
+    ClampInteger("TFRefresh", 0, 10)
+    ClampInteger("RipMinCP", 1, 5)
+    if QCV.BleedMinTTD ~= "auto" then
+        local ttd = tonumber(QCV.BleedMinTTD)
+        QCV.BleedMinTTD = ttd and math.max(0, math.min(60, math.floor(ttd))) or "auto"
+    end
+    if QCV.OWMode ~= "auto" and QCV.OWMode ~= "on" and QCV.OWMode ~= "off" then
+        QCV.OWMode = DQCV.OWMode
+    end
+    if QCV.PowerShiftMode ~= "normal" and QCV.PowerShiftMode ~= "aggressive" then
+        QCV.PowerShiftMode = "off"
+    end
     -- learned data lives outside DQCV so '/slashcat reset' keeps it
-    if not QCV.BleedImmuneMobs then
+    if type(QCV.BleedImmuneMobs) ~= "table" then
         QCV.BleedImmuneMobs = {}
     end
     -- v1.4.1 briefly shipped a fixed 8s default before the cutoff was rank-aware
@@ -2008,6 +2192,9 @@ EventFrame:SetScript("OnEvent", function()
             OpenerBlocked.name = nil
         end
     elseif event == "SPELLCAST_FAILED" or event == "SPELLCAST_INTERRUPTED" then
+        if PendingPowerShift.time > 0 and InCatForm() then
+            PendingPowerShift.time = 0
+        end
         if BleedCandidate.spell == "Faerie Fire (Feral)" then
             -- rejected cast (shield, LoS, range): back off instead of retrying
             -- every press, but never count it toward permanent immunity
