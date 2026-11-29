@@ -232,8 +232,8 @@ local function BuildOptions()
         "Maintains Rake when the target will live long enough.")
     AddCheck(frame, "UseBite", "Use Ferocious Bite", 28, -217,
         "Uses tooltip-based damage math for execute bites.")
-    AddCheck(frame, "UseShred", "Behind-target / Shred mode", 28, -245,
-        "Uses Shred and Ravage; falls back to Claw after a behind error.")
+    AddCheck(frame, "UseShred", "Clearcasting Shred / Ravage mode", 28, -245,
+        "Uses Shred only while Clearcasting and behind the target; uses Claw otherwise. Also enables Ravage as an opener.")
     AddCheck(frame, "NoBleeds", "No bleeds", 28, -273,
         "Disables Rip, Rake, and Pounce; useful for bleed-immune encounters.")
 
@@ -246,7 +246,6 @@ local function BuildOptions()
     AddCheck(frame, "Verbose", "Announce chosen casts", 320, -217)
     AddCheck(frame, "DebugMode", "Debug output", 320, -245,
         "Prints detailed rotation decisions for troubleshooting.")
-
     AddSection(frame, "POWER SHIFTING", 20, -317, 570)
     AddPowerMode(frame, "off", "Off", 32, -350,
         "Never leave Cat Form automatically.")

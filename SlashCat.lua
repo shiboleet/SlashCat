@@ -12,7 +12,7 @@
     Usage: put "/slashcat" in a macro and mash it.
 ]]
 
-SlashCatData = { name = "SlashCat", version = "1.5.2" }
+SlashCatData = { name = "SlashCat", version = "1.6.1" }
 
 QCV = nil -- saved variables (SlashCatVariables), set up on VARIABLES_LOADED
 
@@ -23,7 +23,7 @@ local DQCV = {
     UseRake = true,
     NoBleeds = false,
     UseBite = true,
-    UseShred = false,     -- behind-target mode (Shred builder / Ravage opener)
+    UseShred = false,     -- Clearcasting-only Shred / positional Ravage opener
     AutoTarget = true,
     AutoAttack = true,
     AutoForm = true,
@@ -368,18 +368,164 @@ local SettleSpells = {
     ["Rake"] = true, ["Rip"] = true, ["Ravage"] = true, ["Pounce"] = true,
 }
 
--- Pounce, Ravage and Shred all require being behind the target in 1.12, and
--- no API exposes an enemy's facing - learn it reactively instead: the client's
--- "You must be behind your target." error right after a positional press means
--- the mob is facing us, so skip positional attacks briefly and Claw instead
--- (a failed positional cast costs no energy or GCD, so re-probes are free)
+-- Pounce, Ravage and Shred all require being behind the target in 1.12.
+-- UnitXP_SP3 exposes an authoritative, real-time behind check. Keep the old
+-- error-derived block only as a graceful fallback for clients without UnitXP.
 local LastOpener = { spell = nil, target = nil, time = 0 }
-local OpenerBlocked = { name = nil, time = 0 }
+local OpenerBlocked = {
+    name = nil,
+    time = 0,
+    snapshot = nil,
+    sawUnitXPFalse = false,
+}
+local PlayerBehindState = { name = nil, since = nil }
 local OPENER_BLOCK_SECS = 5
-local FACING_RETRY_SECS = 10 -- facing lesson age after which pooling re-tests Shred
+local FACING_RETRY_SECS = 10 -- facing lesson age after which positional attacks are retried
+local PLAYER_BEHIND_CONFIRM_SECS = 0.12
 
 local function OpenerFacingBlocked(name)
     return OpenerBlocked.name == name and GetTime() - OpenerBlocked.time < OPENER_BLOCK_SECS
+end
+
+local function UnitXPBehind()
+    if type(UnitXP) ~= "function" then
+        return nil
+    end
+    local ok, behind = pcall(UnitXP, "behind", "player", "target")
+    if ok and (behind == true or behind == false) then
+        return behind
+    end
+    return nil
+end
+
+local function FacingSnapshot()
+    if type(UnitPosition) ~= "function" then
+        return nil
+    end
+    local playerOK, px, py = pcall(UnitPosition, "player")
+    local targetOK, tx, ty = pcall(UnitPosition, "target")
+    local facingOK, facing = pcall(UnitFacing, "target")
+    if not playerOK or not targetOK
+        or type(px) ~= "number" or type(py) ~= "number"
+        or type(tx) ~= "number" or type(ty) ~= "number" then
+        return nil
+    end
+    return {
+        px = px,
+        py = py,
+        tx = tx,
+        ty = ty,
+        facing = (facingOK and type(facing) == "number") and facing or nil,
+    }
+end
+
+local function SuperWoWBehindTarget()
+    if type(UnitPosition) ~= "function" or type(UnitFacing) ~= "function" then
+        return nil
+    end
+    local playerOK, px, py = pcall(UnitPosition, "player")
+    local targetOK, tx, ty = pcall(UnitPosition, "target")
+    local facingOK, facing = pcall(UnitFacing, "target")
+    if not playerOK or not targetOK or not facingOK
+        or type(px) ~= "number" or type(py) ~= "number"
+        or type(tx) ~= "number" or type(ty) ~= "number"
+        or type(facing) ~= "number" then
+        return nil
+    end
+    local dx, dy = px - tx, py - ty
+    if dx == 0 and dy == 0 then
+        return nil
+    end
+    return dx * math.cos(facing) + dy * math.sin(facing) < 0
+end
+
+local function StablePlayerBehindTarget(name)
+    local behind = SuperWoWBehindTarget()
+    if behind == nil then
+        PlayerBehindState.name = nil
+        PlayerBehindState.since = nil
+        return nil
+    elseif not behind then
+        PlayerBehindState.name = nil
+        PlayerBehindState.since = nil
+        return false
+    end
+    if PlayerBehindState.name ~= name or not PlayerBehindState.since then
+        PlayerBehindState.name = name
+        PlayerBehindState.since = GetTime()
+        return false
+    end
+    return GetTime() - PlayerBehindState.since >= PLAYER_BEHIND_CONFIRM_SECS
+end
+
+local function FacingChangedSince(snapshot)
+    if not snapshot then
+        return true
+    end
+    local now = FacingSnapshot()
+    if not now then
+        return true
+    end
+    if math.abs(now.px - snapshot.px) > 0.15
+        or math.abs(now.py - snapshot.py) > 0.15
+        or math.abs(now.tx - snapshot.tx) > 0.15
+        or math.abs(now.ty - snapshot.ty) > 0.15 then
+        return true
+    end
+    if snapshot.facing and now.facing then
+        local delta = math.abs(now.facing - snapshot.facing)
+        if delta > math.pi then
+            delta = math.pi * 2 - delta
+        end
+        return delta > 0.03
+    end
+    return false
+end
+
+local function ClearFacingBlock()
+    OpenerBlocked.name = nil
+    OpenerBlocked.snapshot = nil
+    OpenerBlocked.sawUnitXPFalse = false
+end
+
+local function CanUsePositionalAttack(name)
+    local behind
+    if FrontBackAPI and FrontBackAPI.GetPosition then
+        local known
+        behind, known = FrontBackAPI:GetPosition()
+        if not known then
+            behind = nil
+        end
+    end
+    if behind == nil then
+        if UnitIsPlayer("target") then
+            behind = StablePlayerBehindTarget(name)
+        end
+        if behind == nil then
+            behind = UnitXPBehind()
+        end
+    end
+    if behind == true then
+        if OpenerBlocked.name == name then
+            -- A server failure is newer evidence than UnitXP's possibly stale
+            -- combat-facing value. Resume only after UnitXP observes false,
+            -- or the player/target actually changes position or facing.
+            if not OpenerBlocked.sawUnitXPFalse and not FacingChangedSince(OpenerBlocked.snapshot) then
+                return false, true
+            end
+            ClearFacingBlock()
+            PlayerBehindState.name = nil
+            PlayerBehindState.since = nil
+            Debug("UnitXP confirms behind " .. name .. " - positional attacks restored")
+        end
+        return true, true
+    elseif behind == false then
+        if OpenerBlocked.name == name then
+            OpenerBlocked.sawUnitXPFalse = true
+        end
+        return false, true
+    end
+    return not OpenerFacingBlocked(name), false
 end
 
 -- the UI error and its combat-log echo both report the same failed cast:
@@ -389,8 +535,12 @@ local function LearnFacing(spell, name)
         return
     end
     local fresh = not OpenerFacingBlocked(name)
-    OpenerBlocked.name = name
-    OpenerBlocked.time = GetTime()
+    if fresh then
+        OpenerBlocked.name = name
+        OpenerBlocked.time = GetTime()
+        OpenerBlocked.snapshot = FacingSnapshot()
+        OpenerBlocked.sawUnitXPFalse = false
+    end
     if fresh then
         Debug(spell .. " needs us behind " .. name .. " - using front attacks for " .. OPENER_BLOCK_SECS .. "s")
     end
@@ -424,12 +574,15 @@ local function CancelBleedVerification(why)
     FFFTry.name = nil
     FFFTry.count = 0
     -- ...and the facing block (a same-named mob must not inherit it)
-    OpenerBlocked.name = nil
+    ClearFacingBlock()
+    PlayerBehindState.name = nil
+    PlayerBehindState.since = nil
     LastOpener.spell = nil
 end
 
--- creature types that never bleed: skip proactively, no combat log lesson needed
-local BleedImmuneCreatureTypes = { ["Elemental"] = true, ["Mechanical"] = true }
+-- Creature-type rules should stay narrow: custom elementals may accept bleeds,
+-- so elemental immunity must be learned per mob from combat feedback.
+local BleedImmuneCreatureTypes = { ["Mechanical"] = true }
 
 -- Build match patterns from the client's own combat-log format strings, so
 -- exact wording ("fails." vs "failed.") can never break parsing (pfUI technique)
@@ -1135,12 +1288,12 @@ end
 local function EstimatedBuilderDamage(targetName, energy, freecast, ttd)
     local spell = nil
     local cost = nil
-    if QCV.UseShred and Known("Shred") and not OpenerFacingBlocked(targetName) then
+    local canShred, behindKnown = CanUsePositionalAttack(targetName)
+    if freecast and QCV.UseShred and Known("Shred") and canShred then
         cost = GetEnergyCost("Shred")
-        local facingUs = OpenerBlocked.name == targetName
+        local facingUs = not behindKnown and OpenerBlocked.name == targetName
             and GetTime() - OpenerBlocked.time < FACING_RETRY_SECS
-        if not (facingUs and ttd and ttd < FACING_RETRY_SECS)
-            and (freecast or energy >= cost) then
+        if not (facingUs and ttd and ttd < FACING_RETRY_SECS) then
             spell = "Shred"
         end
     end
@@ -1177,13 +1330,7 @@ end
 local function EstimatedSoonBuilderDamage(targetName, energy, ttd)
     local spell = nil
     local cost = nil
-    local facingUs = OpenerBlocked.name == targetName
-        and GetTime() - OpenerBlocked.time < FACING_RETRY_SECS
-    if QCV.UseShred and Known("Shred") and not OpenerFacingBlocked(targetName)
-        and not (facingUs and ttd and ttd < FACING_RETRY_SECS) then
-        spell = "Shred"
-        cost = GetEnergyCost("Shred")
-    elseif Known("Claw") then
+    if Known("Claw") then
         spell = "Claw"
         cost = GetEnergyCost("Claw")
     end
@@ -1310,18 +1457,17 @@ local function TryTigersFury(energy, cp)
     return false
 end
 
--- The one builder press. In behind-target mode Shred IS the builder: pool to
--- its cost rather than spill mid energy into Claw. If the only recent evidence
--- says the target is facing us, short-TTD mobs skip pooled positional re-tests
--- and use front attacks instead.
+-- The one builder press. Shred is reserved for Clearcasting; normal energy is
+-- spent on Claw even when behind the target. Positional failures fall back to
+-- Claw immediately.
 local function TryBuilder(targetName, energy, freecast, reason, ttd)
-    if QCV.UseShred and Known("Shred") and not OpenerFacingBlocked(targetName) then
-        local cost = GetEnergyCost("Shred")
-        local facingUs = OpenerBlocked.name == targetName
+    local canShred, behindKnown = CanUsePositionalAttack(targetName)
+    if freecast and QCV.UseShred and Known("Shred") and canShred then
+        local facingUs = not behindKnown and OpenerBlocked.name == targetName
             and GetTime() - OpenerBlocked.time < FACING_RETRY_SECS
         if facingUs and ttd and ttd < FACING_RETRY_SECS then
             Debug("target dying soon - skipping Shred")
-        elseif freecast or energy >= cost then
+        else
             ArmPositionalCast("Shred", targetName)
             if TryCast("Shred", reason) then
                 -- "must be behind" fires during the cast itself: if this press
@@ -1330,9 +1476,6 @@ local function TryBuilder(targetName, energy, freecast, reason, ttd)
                     return true
                 end
             end
-        elseif not facingUs then
-            Debug("pooling energy for Shred (" .. energy .. "/" .. cost .. ")")
-            return true
         end
     end
     if Known("Claw") and (freecast or energy >= GetEnergyCost("Claw")) then
@@ -1455,6 +1598,7 @@ end
 -- table, then taking a normal local reference inside SlashCat_DoRotation.
 SlashCatRT = {
     ArmPositionalCast = ArmPositionalCast,
+    CanUsePositionalAttack = CanUsePositionalAttack,
     CastSettle = CastSettle,
     CAST_SETTLE_SECS = CAST_SETTLE_SECS,
     BleedBlockReason = BleedBlockReason,
@@ -1490,6 +1634,7 @@ SlashCatRT = {
     TryFaerieFire = TryFaerieFire,
     TryPowerShift = TryPowerShift,
     TryTigersFury = TryTigersFury,
+    UnitXPBehind = UnitXPBehind,
     Warn = Warn,
 }
 
@@ -1566,21 +1711,18 @@ function SlashCat_DoRotation()
 
     -- stealth opener (before anything that would break Prowl)
     if prowling then
-        if R.OpenerFacingBlocked(targetName) then
-            -- just saw "must be behind" on this mob: it is facing us, no
-            -- positional opener can land - break stealth into the rotation
-            R.Debug(targetName .. " is facing us - skipping stealth opener, attacking")
-        else
+        local canUsePositional = R.CanUsePositionalAttack(targetName)
+        do
             local opener
             local reason = "stealth opener"
-            if R.Known("Ravage") and (QCV.UseShred or bleedBlock or QCV.NoBleeds) then
+            if canUsePositional and R.Known("Ravage") and (QCV.UseShred or bleedBlock or QCV.NoBleeds) then
                 -- Pounce's damage is all bleed: on bleed-immune targets open
                 -- with Ravage's direct hit even outside behind-target mode
                 opener = "Ravage"
                 if bleedBlock and not QCV.UseShred then
                     reason = "stealth opener (bleed-immune: Ravage over Pounce)"
                 end
-            elseif R.Known("Pounce") and not QCV.NoBleeds then
+            elseif canUsePositional and R.Known("Pounce") and not QCV.NoBleeds then
                 opener = "Pounce"
             elseif QCV.UseRake and R.Known("Rake") and not bleedBlock and not QCV.NoBleeds then
                 opener = "Rake"
@@ -1594,9 +1736,8 @@ function SlashCat_DoRotation()
                         R.ArmPositionalCast(opener, targetName)
                     end
                     if R.TryCast(opener, reason) then
-                        -- the "must be behind" error fires during the cast
-                        -- call itself: if this press just learned the mob is
-                        -- facing us, fall through and attack instead
+                        -- A synchronous positional failure makes this press
+                        -- fall through to a non-positional attack.
                         if not (positional and R.OpenerFacingBlocked(targetName)) then
                             return
                         end
@@ -1707,7 +1848,7 @@ function SlashCat_DoRotation()
             end
         end
 
-        -- builder spam while the bleeds tick (Shred in behind-target mode)
+        -- Builder spam: Clearcasting permits Shred; otherwise use Claw.
         if R.TryBuilder(targetName, energy, freecast, "builder (bleeds active)", ttd) then
             return
         end
@@ -1792,7 +1933,7 @@ function SlashCat_DoRotation()
         end
     end
 
-    -- 7) Builder: Shred (pooling to its cost in behind-target mode) or Claw
+    -- 7) Builder: Shred only during Clearcasting, otherwise Claw
     if R.TryBuilder(targetName, energy, false, "combo builder", ttd) then
         return
     end
@@ -1810,7 +1951,7 @@ local Toggles = {
     rake       = { "UseRake", "Rake bleed" },
     nobleeds   = { "NoBleeds", "no-bleeds mode" },
     bite       = { "UseBite", "Ferocious Bite finisher" },
-    shred      = { "UseShred", "behind-target mode (Shred builder, Ravage opener)" },
+    shred      = { "UseShred", "Clearcasting-only Shred behind target, plus Ravage opener" },
     autotarget = { "AutoTarget", "auto-target nearest enemy" },
     autoattack = { "AutoAttack", "auto-start melee attack" },
     autoform   = { "AutoForm", "auto-shift into Cat Form" },
@@ -1865,6 +2006,7 @@ local function PrintHelp()
     writeLine(SlashCatData.name .. " " .. SlashCatData.version .. " - one-button feral cat DPS")
     writeLine("  |cffffd200/slashcat|r - cast the next-best cat ability (put this in a macro and spam it)")
     writeLine("  |cffffd200/slashcat menu|r - open the visual settings menu")
+    writeLine("  |cffffd200/slashcat hud [on||off||reset]|r - control FrontBack's positioning HUD")
     writeLine("  |cffffd200/slashcat status|r - show configuration, known abilities and talents")
     writeLine("  |cffffd200/slashcat cp N|r - use finishers at N combo points (1-5)")
     writeLine("  |cffffd200/slashcat nobleeds|r - toggle Rip, Rake and Pounce off; uses Ravage when known")
@@ -1880,11 +2022,11 @@ local function PrintHelp()
     writeLine("  |cffffd200/slashcat reset|r - restore default settings")
     writeLine("  Toggles: |cffffd200/slashcat tf||fff||rip||rake||nobleeds||bite||shred||autotarget||autoattack||autoform||immune||verbose||debug|r")
     if QCV.NoBleeds then
-        writeLine("  Priority (no bleeds): opener > Faerie Fire > Tiger's Fury > execute Bite when tooltip math beats the builder > Bite at " .. QCV.FinisherCP .. " CP > Claw/Shred")
+        writeLine("  Priority (no bleeds): opener > Faerie Fire > Tiger's Fury > execute Bite when tooltip math beats the builder > Bite at " .. QCV.FinisherCP .. " CP > Claw (Shred only with Clearcasting)")
     elseif OpenWoundsActive() then
         writeLine("  Priority (Open Wounds): opener > Tiger's Fury > Faerie Fire > Rake > Rip at " .. QCV.RipMinCP .. "+ CP > Bite at " .. QCV.FinisherCP .. " CP, or earlier on dying targets when tooltip math beats the builder > Claw spam")
     else
-        writeLine("  Priority (classic): opener > Faerie Fire > Tiger's Fury > execute Bite when tooltip math beats the builder > Rip/Bite at " .. QCV.FinisherCP .. " CP > Rake > Claw/Shred")
+        writeLine("  Priority (classic): opener > Faerie Fire > Tiger's Fury > execute Bite when tooltip math beats the builder > Rip/Bite at " .. QCV.FinisherCP .. " CP > Rake > Claw (Shred only with Clearcasting)")
     end
 end
 
@@ -1934,6 +2076,12 @@ function SlashCat_Command(msg)
             SlashCat_ToggleOptions()
         else
             writeLine("visual settings unavailable - reload the UI")
+        end
+    elseif cmd == "hud" then
+        if FrontBackAPI and FrontBack_Command then
+            FrontBack_Command(rest)
+        else
+            writeLine("FrontBack is not installed; install it to use the positioning HUD")
         end
     elseif cmd == "buffs" then
         PrintUnitEffects()
@@ -2115,7 +2263,6 @@ local function Initialise()
 
     ScanSpellbook()
     ScanTalents()
-
     SlashCmdList["SLASHCAT"] = SlashCat_Command
     SLASH_SLASHCAT1 = "/slashcat"
 
@@ -2159,7 +2306,7 @@ EventFrame:SetScript("OnEvent", function()
         if LastOpener.spell and GetTime() - LastOpener.time < 0.5
             and OpenerBlocked.name == LastOpener.target
             and not OpenerFacingBlocked(LastOpener.target) then
-            OpenerBlocked.name = nil
+            ClearFacingBlock()
         end
     elseif event == "SPELLCAST_FAILED" or event == "SPELLCAST_INTERRUPTED" then
         if BleedCandidate.spell == "Faerie Fire (Feral)" then

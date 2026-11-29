@@ -1,8 +1,9 @@
 ## Interface: 11200
-## Title: SlashCat
-## Author: SlashCat
+## Title: SlashCat |cff808080by Kitane
+## Author: Kitane
 ## Notes: One-button Feral Druid cat DPS rotation (/slashcat), in the spirit of QuickHeal. Picks the next ability from your talents, buffs, energy and combo points.
 ## SavedVariablesPerCharacter: SlashCatVariables
+## OptionalDeps: FrontBack
 
 SlashCat.lua
 SlashCatUI.lua

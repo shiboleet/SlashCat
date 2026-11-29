@@ -1,0 +1,67 @@
+# SlashCat
+
+SlashCat is a one-button Feral Druid Cat Form rotation for World of Warcraft 1.12.1 / OctoWoW.
+
+Put `/slashcat` in a macro and press it for the next rotation action. Use `/slashcat menu` for settings or `/slashcat help` for all commands.
+
+## Clearcasting-only, position-aware Shred
+
+SlashCat can use two optional DLL mods:
+
+| Dependency | What SlashCat gains | Without it |
+| --- | --- | --- |
+| `UnitXP_SP3.dll` | Authoritative real-time `UnitXP("behind", "player", "target")` checks and accurate distance data | Clearcasting Shred still works, but positional state falls back to the client's `You must be behind your target` messages |
+| `SuperWoWhook.dll` (the SuperWoW DLL) | `UnitPosition` / `UnitFacing` data for the HUD's strafe direction hint | The green/red HUD still works with UnitXP, but has no geometric direction hint |
+
+SlashCat never spends normal energy on Shred: Claw is the builder unless Clearcasting is active. When both Clearcasting and a valid behind-target position are available, SlashCat uses Shred and clears an old positional failure. From front or side, it uses Claw. This is a rotation rule, not a separate setting.
+
+For player targets, SuperWoW's current position/facing geometry is authoritative when available because UnitXP's player-target facing result can lag a turn. Front/side is applied immediately, while a behind result is confirmed briefly to reject single-frame angle flips when players overlap closely. Without SuperWoW geometry, SlashCat falls back to UnitXP.
+
+If the server rejects a Clearcasting Shred that a client-stale UnitXP value still calls "behind", SlashCat briefly trusts the server failure instead of repeatedly casting Shred. The latch clears as soon as UnitXP observes front/side then behind, or player/target position or facing changes.
+
+When UnitXP is unavailable, a `You must be behind your target` error temporarily selects Claw as the non-positional fallback. This fallback is never a permanent Shred blacklist.
+
+## Facing HUD (FrontBack)
+
+FrontBack is the single owner of SlashCat's positioning HUD. Install the sibling addon in `Interface\AddOns\FrontBack`; SlashCat consumes `FrontBackAPI` for its live position state and does not create a second HUD.
+
+- green: `BACK`
+- red: `FRONT`
+- yellow: `POSITION UNKNOWN`
+
+Use `/frontback` directly, or `/slashcat hud [on|off|reset]` to forward the command to FrontBack. Dragging and HUD position are saved only by FrontBack. If FrontBack is not installed, SlashCat reports that the HUD is unavailable while continuing to run the rotation's internal positioning fallback.
+
+All future HUD UI changes belong in the FrontBack repository. SuperWoW's position/facing functions add the relative text arrow and angle offset when available.
+
+## Installing the DLLs
+
+The normal OctoWoW setup is:
+
+1. Enable the `vanillaFixes` mod in OctoLauncher. VanillaFixes is the loader that reads the game's `dlls.txt`; merely installing a DLL does not load it.
+2. Place SlashCat in `<WoW_Dir>\Interface\AddOns\SlashCat`.
+3. Close the game.
+4. Double-click `install_dependencies.bat`.
+
+The one-click installer:
+
+- detects the WoW root from `..\..\..` and verifies `WoW.exe`;
+- asks for the WoW folder only when auto-detection fails;
+- uses bundled `UnitXP_SP3.dll` / `SuperWoWhook.dll` files when present, otherwise downloads current releases from their official GitHub projects;
+- verifies that downloaded/copied files look like Windows DLLs;
+- backs up an existing `dlls.txt` before changing it;
+- creates `dlls.txt` if needed and registers both DLL filenames once, without duplicate entries.
+
+The installer does not install or replace VanillaFixes. Keep the OctoLauncher's `vanillaFixes` mod enabled, or launch the client through a separately installed VanillaFixes setup.
+
+### Windows Defender / antivirus
+
+Windows Defender and other antivirus products may quarantine SuperWoW or another injected DLL. If the installer reports that a DLL disappeared after copying, check Windows Security Protection History or your antivirus quarantine. Restore or allow the file only if you trust the official release, then rerun the installer.
+
+Do not disable antivirus protection globally. Add a game-folder exception only if you understand and accept the risk.
+
+DLL release sources:
+
+- [UnitXP_SP3](https://github.com/brues-code/UnitXP_SP3/releases/latest)
+- [SuperWoW](https://github.com/balakethelock/SuperWoW/releases/latest)
+
+DLL injection modifies the running game client. Only install it if permitted by your server's rules and after reviewing the source project's security guidance.
