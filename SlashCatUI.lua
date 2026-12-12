@@ -193,7 +193,7 @@ local function BuildOptions()
     Options.frame = frame
     frame:SetFrameStrata("DIALOG")
     frame:SetWidth(610)
-    frame:SetHeight(685)
+    frame:SetHeight(713)
     frame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     frame:SetBackdrop({
         bgFile = "Interface\\Buttons\\WHITE8X8",
@@ -232,9 +232,11 @@ local function BuildOptions()
         "Maintains Rake when the target will live long enough.")
     AddCheck(frame, "UseBite", "Use Ferocious Bite", 28, -217,
         "Uses tooltip-based damage math for execute bites.")
-    AddCheck(frame, "UseShred", "Clearcasting Shred / Ravage mode", 28, -245,
-        "Uses Shred only while Clearcasting and behind the target; uses Claw otherwise. Also enables Ravage as an opener.")
-    AddCheck(frame, "NoBleeds", "No bleeds", 28, -273,
+    AddCheck(frame, "UseShred", "Use Shred / Ravage from behind", 28, -245,
+        "Enables Shred from behind the target and Ravage as an opener. The next option controls whether Shred requires Clearcasting.")
+    AddCheck(frame, "RequireClearcastingForShred", "Require Clearcasting for Shred", 28, -273,
+        "When checked, Shred mode uses Shred only during Clearcasting and Claw otherwise. Uncheck to prefer Shred whenever you are behind, saving energy instead of Clawing.")
+    AddCheck(frame, "NoBleeds", "No bleeds", 28, -301,
         "Disables Rip, Rake, and Pounce; useful for bleed-immune encounters.")
 
     AddSection(frame, "AUTOMATION & OUTPUT", 312, -72, 278)
@@ -246,34 +248,34 @@ local function BuildOptions()
     AddCheck(frame, "Verbose", "Announce chosen casts", 320, -217)
     AddCheck(frame, "DebugMode", "Debug output", 320, -245,
         "Prints detailed rotation decisions for troubleshooting.")
-    AddSection(frame, "POWER SHIFTING", 20, -317, 570)
-    AddPowerMode(frame, "off", "Off", 32, -350,
+    AddSection(frame, "POWER SHIFTING", 20, -345, 570)
+    AddPowerMode(frame, "off", "Off", 32, -378,
         "Never leave Cat Form automatically.")
-    AddPowerMode(frame, "normal", "Normal", 170, -350,
+    AddPowerMode(frame, "normal", "Normal", 170, -378,
         "Cast Reshift at 20 energy or less, retaining enough mana for two shifts when available.")
-    AddPowerMode(frame, "aggressive", "Aggressive", 345, -350,
+    AddPowerMode(frame, "aggressive", "Aggressive", 345, -378,
         "Cast Reshift at 39 energy or less, retaining enough mana for one shift when available.")
-    Options.powerStatus = AddLabel(frame, "off", 34, -379, 540, "GameFontHighlightSmall", { 0.95, 0.82, 0.25 })
+    Options.powerStatus = AddLabel(frame, "off", 34, -407, 540, "GameFontHighlightSmall", { 0.95, 0.82, 0.25 })
     local powerNote = AddLabel(frame,
         "Power shifting requires the Reshift ability. It casts Reshift directly and never runs while prowling, clearcasting, or out of combat. Hidden mana data adds a reserve guard when available.",
-        34, -397, 540, "GameFontHighlightSmall", { 0.72, 0.72, 0.72 })
+        34, -425, 540, "GameFontHighlightSmall", { 0.72, 0.72, 0.72 })
     powerNote:SetHeight(28)
 
-    AddSection(frame, "ROTATION TUNING", 20, -438, 570)
-    AddSlider(frame, "FinisherCP", "Finisher combo points", 1, 5, 1, 32, -500, 240, nil,
+    AddSection(frame, "ROTATION TUNING", 20, -466, 570)
+    AddSlider(frame, "FinisherCP", "Finisher combo points", 1, 5, 1, 32, -528, 240, nil,
         "Use Rip or Ferocious Bite when this many combo points are available. Higher values spend more GCDs building damage; lower values finish more often.")
-    AddSlider(frame, "BleedMinHP", "Bleed HP floor", 0, 100, 1, 318, -500, 240, "%",
+    AddSlider(frame, "BleedMinHP", "Bleed HP floor", 0, 100, 1, 318, -528, 240, "%",
         "Do not apply Rip or Rake below this target health percentage until SlashCat has measured the target's time to die. 25% is conservative for short PvE fights. Set to 0 to allow bleeds at any health.")
-    AddSlider(frame, "RipMinCP", "Open Wounds Rip combo points", 1, 5, 1, 32, -560, 240, nil,
+    AddSlider(frame, "RipMinCP", "Open Wounds Rip combo points", 1, 5, 1, 32, -588, 240, nil,
         "In Open Wounds mode, apply Rip as soon as this many combo points are available. A lower value gets the Open Wounds Claw damage bonus active sooner; a higher value gives a longer Rip.")
-    AddSlider(frame, "BleedMinTTD", "Minimum target lifetime", 0, 60, 1, 318, -560, 190, "s",
+    AddSlider(frame, "BleedMinTTD", "Minimum target lifetime", 0, 60, 1, 318, -588, 190, "s",
         "Only apply Rip or Rake when SlashCat expects the target to stay alive this long. Example: 10s requires at least 10 seconds remaining. Use 0 to allow bleeds on targets of any expected lifetime. Auto chooses the requirement from each bleed's duration.", true)
-    Options.owButton = AddButton(frame, "Open Wounds: Auto", 450, -612, 120, function()
+    Options.owButton = AddButton(frame, "Open Wounds: Auto", 450, -640, 120, function()
         local mode = QCV.OWMode
         QCV.OWMode = (mode == "auto" and "on") or (mode == "on" and "off") or "auto"
         Options:Refresh()
     end)
-    Options.ttdButton = AddButton(frame, "TTD Auto", 318, -612, 110, function()
+    Options.ttdButton = AddButton(frame, "TTD Auto", 318, -640, 110, function()
         if QCV.BleedMinTTD == "auto" then
             QCV.BleedMinTTD = 0
         else
@@ -286,15 +288,15 @@ local function BuildOptions()
     SetTooltip(Options.owButton, "Open Wounds mode",
         "Cycles Auto, On, and Off. Auto activates the special Open Wounds rotation when the talent is detected.")
 
-    AddButton(frame, "Status", 30, -646, 84, function() SlashCat_Command("status") end)
-    AddButton(frame, "Defaults", 122, -646, 84, function()
+    AddButton(frame, "Status", 30, -674, 84, function() SlashCat_Command("status") end)
+    AddButton(frame, "Defaults", 122, -674, 84, function()
         SlashCat_Command("reset")
         Options:Refresh()
     end)
-    AddButton(frame, "Close", 506, -646, 84, function() frame:Hide() end)
+    AddButton(frame, "Close", 506, -674, 84, function() frame:Hide() end)
     AddLabel(frame,
         "Tooltip/talent scanning updates spell costs, bleed duration, and bite math for the current setup.",
-        216, -651, 280, "GameFontHighlightSmall", { 0.70, 0.77, 0.82 })
+        216, -679, 280, "GameFontHighlightSmall", { 0.70, 0.77, 0.82 })
 end
 
 function SlashCat_ToggleOptions()

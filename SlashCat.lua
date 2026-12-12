@@ -12,7 +12,7 @@
     Usage: put "/slashcat" in a macro and mash it.
 ]]
 
-SlashCatData = { name = "SlashCat", version = "1.6.1" }
+SlashCatData = { name = "SlashCat", version = "1.6.2" }
 
 QCV = nil -- saved variables (SlashCatVariables), set up on VARIABLES_LOADED
 
@@ -23,7 +23,8 @@ local DQCV = {
     UseRake = true,
     NoBleeds = false,
     UseBite = true,
-    UseShred = false,     -- Clearcasting-only Shred / positional Ravage opener
+    UseShred = false,     -- positional Shred / Ravage opener mode
+    RequireClearcastingForShred = true,
     AutoTarget = true,
     AutoAttack = true,
     AutoForm = true,
@@ -1289,12 +1290,17 @@ local function EstimatedBuilderDamage(targetName, energy, freecast, ttd)
     local spell = nil
     local cost = nil
     local canShred, behindKnown = CanUsePositionalAttack(targetName)
-    if freecast and QCV.UseShred and Known("Shred") and canShred then
+    local preferShred = QCV.UseShred and Known("Shred") and canShred
+        and (freecast or not QCV.RequireClearcastingForShred)
+    if preferShred then
         cost = GetEnergyCost("Shred")
         local facingUs = not behindKnown and OpenerBlocked.name == targetName
             and GetTime() - OpenerBlocked.time < FACING_RETRY_SECS
-        if not (facingUs and ttd and ttd < FACING_RETRY_SECS) then
+        if (freecast or energy >= cost) and not (facingUs and ttd and ttd < FACING_RETRY_SECS) then
             spell = "Shred"
+        end
+        if not spell and energy < cost and not freecast then
+            return nil, nil, nil
         end
     end
     if not spell and Known("Claw") and (freecast or energy >= GetEnergyCost("Claw")) then
@@ -1330,7 +1336,12 @@ end
 local function EstimatedSoonBuilderDamage(targetName, energy, ttd)
     local spell = nil
     local cost = nil
-    if Known("Claw") then
+    local canShred = CanUsePositionalAttack(targetName)
+    if QCV.UseShred and not QCV.RequireClearcastingForShred
+        and Known("Shred") and canShred then
+        spell = "Shred"
+        cost = GetEnergyCost("Shred")
+    elseif Known("Claw") then
         spell = "Claw"
         cost = GetEnergyCost("Claw")
     end
@@ -1457,12 +1468,18 @@ local function TryTigersFury(energy, cp)
     return false
 end
 
--- The one builder press. Shred is reserved for Clearcasting; normal energy is
--- spent on Claw even when behind the target. Positional failures fall back to
--- Claw immediately.
+-- The one builder press. By default Shred is reserved for Clearcasting, but
+-- Shred mode can instead spend normal energy on it from behind. A positional
+-- failure still falls back to Claw immediately.
 local function TryBuilder(targetName, energy, freecast, reason, ttd)
     local canShred, behindKnown = CanUsePositionalAttack(targetName)
-    if freecast and QCV.UseShred and Known("Shred") and canShred then
+    local preferShred = QCV.UseShred and Known("Shred") and canShred
+        and (freecast or not QCV.RequireClearcastingForShred)
+    if preferShred then
+        local shredCost = GetEnergyCost("Shred")
+        if not freecast and energy < shredCost then
+            return false
+        end
         local facingUs = not behindKnown and OpenerBlocked.name == targetName
             and GetTime() - OpenerBlocked.time < FACING_RETRY_SECS
         if facingUs and ttd and ttd < FACING_RETRY_SECS then
@@ -1848,7 +1865,7 @@ function SlashCat_DoRotation()
             end
         end
 
-        -- Builder spam: Clearcasting permits Shred; otherwise use Claw.
+        -- Builder spam: use Shred when the selected mode permits it.
         if R.TryBuilder(targetName, energy, freecast, "builder (bleeds active)", ttd) then
             return
         end
@@ -1933,7 +1950,7 @@ function SlashCat_DoRotation()
         end
     end
 
-    -- 7) Builder: Shred only during Clearcasting, otherwise Claw
+    -- 7) Builder: Shred from behind when enabled, subject to its Clearcasting gate
     if R.TryBuilder(targetName, energy, false, "combo builder", ttd) then
         return
     end
@@ -1951,7 +1968,8 @@ local Toggles = {
     rake       = { "UseRake", "Rake bleed" },
     nobleeds   = { "NoBleeds", "no-bleeds mode" },
     bite       = { "UseBite", "Ferocious Bite finisher" },
-    shred      = { "UseShred", "Clearcasting-only Shred behind target, plus Ravage opener" },
+    shred      = { "UseShred", "positional Shred and Ravage mode" },
+    shredcc    = { "RequireClearcastingForShred", "Clearcasting requirement for Shred" },
     autotarget = { "AutoTarget", "auto-target nearest enemy" },
     autoattack = { "AutoAttack", "auto-start melee attack" },
     autoform   = { "AutoForm", "auto-shift into Cat Form" },
@@ -2020,13 +2038,13 @@ local function PrintHelp()
     writeLine("  |cffffd200/slashcat forget <name>|r - remove one mob from the bleed-immune list")
     writeLine("  |cffffd200/slashcat clearimmune|r - forget all learned immunities")
     writeLine("  |cffffd200/slashcat reset|r - restore default settings")
-    writeLine("  Toggles: |cffffd200/slashcat tf||fff||rip||rake||nobleeds||bite||shred||autotarget||autoattack||autoform||immune||verbose||debug|r")
+    writeLine("  Toggles: |cffffd200/slashcat tf||fff||rip||rake||nobleeds||bite||shred||shredcc||autotarget||autoattack||autoform||immune||verbose||debug|r")
     if QCV.NoBleeds then
-        writeLine("  Priority (no bleeds): opener > Faerie Fire > Tiger's Fury > execute Bite when tooltip math beats the builder > Bite at " .. QCV.FinisherCP .. " CP > Claw (Shred only with Clearcasting)")
+        writeLine("  Priority (no bleeds): opener > Faerie Fire > Tiger's Fury > execute Bite when tooltip math beats the builder > Bite at " .. QCV.FinisherCP .. " CP > builder")
     elseif OpenWoundsActive() then
-        writeLine("  Priority (Open Wounds): opener > Tiger's Fury > Faerie Fire > Rake > Rip at " .. QCV.RipMinCP .. "+ CP > Bite at " .. QCV.FinisherCP .. " CP, or earlier on dying targets when tooltip math beats the builder > Claw spam")
+        writeLine("  Priority (Open Wounds): opener > Tiger's Fury > Faerie Fire > Rake > Rip at " .. QCV.RipMinCP .. "+ CP > Bite at " .. QCV.FinisherCP .. " CP, or earlier on dying targets when tooltip math beats the builder > builder spam")
     else
-        writeLine("  Priority (classic): opener > Faerie Fire > Tiger's Fury > execute Bite when tooltip math beats the builder > Rip/Bite at " .. QCV.FinisherCP .. " CP > Rake > Claw (Shred only with Clearcasting)")
+        writeLine("  Priority (classic): opener > Faerie Fire > Tiger's Fury > execute Bite when tooltip math beats the builder > Rip/Bite at " .. QCV.FinisherCP .. " CP > Rake > builder")
     end
 end
 
@@ -2226,7 +2244,8 @@ local function Initialise()
         end
     end
     for _, key in ipairs({ "UseTigersFury", "UseFaerieFire", "UseRip", "UseRake",
-        "NoBleeds", "UseBite", "UseShred", "AutoTarget", "AutoAttack", "AutoForm",
+        "NoBleeds", "UseBite", "UseShred", "RequireClearcastingForShred",
+        "AutoTarget", "AutoAttack", "AutoForm",
         "Verbose", "DebugMode", "AutoImmune" }) do
         QCV[key] = (QCV[key] == true)
     end

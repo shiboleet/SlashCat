@@ -4,20 +4,25 @@ SlashCat is a one-button Feral Druid Cat Form rotation for World of Warcraft 1.1
 
 Put `/slashcat` in a macro and press it for the next rotation action. Use `/slashcat menu` for settings or `/slashcat help` for all commands.
 
-## Clearcasting-only, position-aware Shred
+## Configurable, position-aware Shred
 
 SlashCat can use two optional DLL mods:
 
 | Dependency | What SlashCat gains | Without it |
 | --- | --- | --- |
-| `UnitXP_SP3.dll` | Authoritative real-time `UnitXP("behind", "player", "target")` checks and accurate distance data | Clearcasting Shred still works, but positional state falls back to the client's `You must be behind your target` messages |
+| `UnitXP_SP3.dll` | Authoritative real-time `UnitXP("behind", "player", "target")` checks and accurate distance data | Shred mode still works, but positional state falls back to the client's `You must be behind your target` messages |
 | `SuperWoWhook.dll` (the SuperWoW DLL) | `UnitPosition` / `UnitFacing` data for the HUD's strafe direction hint | The green/red HUD still works with UnitXP, but has no geometric direction hint |
 
-SlashCat never spends normal energy on Shred: Claw is the builder unless Clearcasting is active. When both Clearcasting and a valid behind-target position are available, SlashCat uses Shred and clears an old positional failure. From front or side, it uses Claw. This is a rotation rule, not a separate setting.
+With **Use Shred / Ravage from behind** enabled, **Require Clearcasting for Shred** controls the builder choice:
+
+- Checked (default): use Shred while Clearcasting and behind the target; otherwise use Claw.
+- Unchecked: use Shred whenever behind the target, waiting for its energy cost instead of using Claw.
+
+This only changes the behind-target builder. From front or side, SlashCat still uses Claw.
 
 For player targets, SuperWoW's current position/facing geometry is authoritative when available because UnitXP's player-target facing result can lag a turn. Front/side is applied immediately, while a behind result is confirmed briefly to reject single-frame angle flips when players overlap closely. Without SuperWoW geometry, SlashCat falls back to UnitXP.
 
-If the server rejects a Clearcasting Shred that a client-stale UnitXP value still calls "behind", SlashCat briefly trusts the server failure instead of repeatedly casting Shred. The latch clears as soon as UnitXP observes front/side then behind, or player/target position or facing changes.
+If the server rejects a Shred that a client-stale UnitXP value still calls "behind", SlashCat briefly trusts the server failure instead of repeatedly casting Shred. The latch clears as soon as UnitXP observes front/side then behind, or player/target position or facing changes.
 
 When UnitXP is unavailable, a `You must be behind your target` error temporarily selects Claw as the non-positional fallback. This fallback is never a permanent Shred blacklist.
 
