@@ -252,9 +252,9 @@ local function BuildOptions()
     AddPowerMode(frame, "off", "Off", 32, -378,
         "Never leave Cat Form automatically.")
     AddPowerMode(frame, "normal", "Normal", 170, -378,
-        "Cast Reshift at 20 energy or less, retaining enough mana for two shifts when available.")
+        "Shift at 20 energy or less (40 with Wolfsheart). Waiting for lower energy generally means fewer shifts and more energy gained per shift, conserving mana. When mana data is available, requires enough for two shifts before casting.")
     AddPowerMode(frame, "aggressive", "Aggressive", 345, -378,
-        "Cast Reshift at 39 energy or less, retaining enough mana for one shift when available.")
+        "Shift at 39 energy or less (59 with Wolfsheart). Shifts sooner, potentially gaining less energy per shift and spending mana faster. When mana data is available, requires enough for one shift before casting.")
     Options.powerStatus = AddLabel(frame, "off", 34, -407, 540, "GameFontHighlightSmall", { 0.95, 0.82, 0.25 })
     local powerNote = AddLabel(frame,
         "Power shifting requires the Reshift ability. It casts Reshift directly and never runs while prowling, clearcasting, or out of combat. Hidden mana data adds a reserve guard when available.",
@@ -289,7 +289,7 @@ local function BuildOptions()
         "Cycles Auto, On, and Off. Auto activates the special Open Wounds rotation when the talent is detected.")
 
     AddButton(frame, "Status", 30, -674, 84, function() SlashCat_Command("status") end)
-    AddButton(frame, "Defaults", 122, -674, 84, function()
+    AddButton(frame, "Default", 122, -674, 84, function()
         SlashCat_Command("reset")
         Options:Refresh()
     end)

@@ -23,7 +23,7 @@ local DQCV = {
     UseRake = true,
     NoBleeds = false,
     UseBite = true,
-    UseShred = false,     -- positional Shred / Ravage opener mode
+    UseShred = true,      -- positional Shred / Ravage opener mode
     RequireClearcastingForShred = true,
     AutoTarget = true,
     AutoAttack = true,
@@ -37,7 +37,7 @@ local DQCV = {
     RipMinCP = 1,         -- Open Wounds mode: apply a missing Rip at this CP or more
     OWMode = "auto",      -- Open Wounds playstyle: "auto" (from talent), "on", "off"
     AutoImmune = true,    -- learn immunities/absorbs from the combat log
-    PowerShiftMode = "off", -- "off", "normal", or "aggressive"
+    PowerShiftMode = "normal", -- "off", "normal", or "aggressive"
 }
 
 -- Fallback energy costs (base 1.12 values) used only if tooltip parsing fails
@@ -1017,19 +1017,37 @@ local function HaveValidTarget()
         and not UnitIsDeadOrGhost("target")
 end
 
+local function PowerShiftThreshold(mode)
+    local threshold = mode == "aggressive"
+        and POWER_SHIFT_AGGRESSIVE_ENERGY
+        or POWER_SHIFT_NORMAL_ENERGY
+    local slot = GetInventorySlotInfo("HeadSlot")
+    local link = GetInventoryItemLink("player", slot)
+    local _, _, enchant = string.find(link or "", "item:%d+:(%d+):")
+    if enchant == "3004" and not GetInventoryItemBroken("player", slot) then
+        return threshold + 20, true
+    end
+    return threshold, false
+end
+
 local function PowerShiftStatusText()
     local mode = QCV and QCV.PowerShiftMode or "off"
     if mode == "off" then
         return "off"
     end
+    local threshold, wolfsheart = PowerShiftThreshold(mode)
+    local detail = mode .. ": shift at " .. threshold .. " energy or less"
+    if wolfsheart then
+        detail = detail .. "; Wolfsheart detected (+20)"
+    end
     if not Known("Reshift") then
-        return mode .. " (Reshift not learned)"
+        return detail .. "; Reshift not learned"
     end
     local cost = GetManaCost("Reshift")
     if cost then
-        return mode .. " (Reshift, " .. cost .. " mana / shift)"
+        return detail .. "; " .. cost .. " mana per shift"
     end
-    return mode .. " (Reshift ready)"
+    return detail .. "; mana cost unknown"
 end
 
 local function TryPowerShift(energy)
@@ -1038,9 +1056,7 @@ local function TryPowerShift(energy)
         or not UnitAffectingCombat("player") then
         return false
     end
-    local threshold = mode == "aggressive"
-        and POWER_SHIFT_AGGRESSIVE_ENERGY
-        or POWER_SHIFT_NORMAL_ENERGY
+    local threshold = PowerShiftThreshold(mode)
     if energy > threshold or PlayerBuffSearch("Clearcasting") then
         return false
     end
@@ -2159,7 +2175,7 @@ function SlashCat_Command(msg)
     elseif cmd == "powershift" or cmd == "ps" then
         if rest == "off" or rest == "normal" or rest == "aggressive" then
             QCV.PowerShiftMode = rest
-            writeLine("power shifting set to " .. rest .. " (" .. PowerShiftStatusText() .. ")")
+            writeLine("power shifting: " .. PowerShiftStatusText())
         else
             writeLine("usage: /slashcat powershift off||normal||aggressive (current: " .. PowerShiftStatusText() .. ")")
         end

@@ -4,6 +4,23 @@ SlashCat is a one-button Feral Druid Cat Form rotation for World of Warcraft 1.1
 
 Put `/slashcat` in a macro and press it for the next rotation action. Use `/slashcat menu` for settings or `/slashcat help` for all commands.
 
+## Default setup
+
+The **Default** button in `/slashcat menu` applies the addon's defaults (including automation and output settings); `/slashcat reset` does the same. Existing saved settings are not changed until you apply it.
+
+The rotation defaults to Normal power shifting, Shred on Clearcasting when behind, automatic Open Wounds detection and bleed lifetime checks, and finishers at five combo points. Bite is used at its minimum cost when selected, not deliberately pooled to a higher threshold. These are starting choices for mixed encounters, not a proven optimal raid or trash build.
+
+For example, OctoWoW's [rank 5 Ferocious Bite](https://octowow.st/db/?spell=31018) lists 2.7 additional damage per extra energy: waiting for 20 additional energy yields 54 extra listed damage before mitigation, but also delays spending combo points and uses energy that could fund other attacks. This alone cannot establish which strategy has higher DPS; buffs, armor, regeneration, timing, talents, and fight length matter.
+
+## Power shifting
+
+Power shifting is optional and requires Reshift. It is considered only when higher-priority rotation actions cannot be used.
+
+- **Normal:** shift at 20 energy or less. Waiting for lower energy generally means fewer shifts and more energy gained per shift, conserving mana. When hidden mana data is available, it requires enough mana for two shifts before casting.
+- **Aggressive:** shift at 39 energy or less. It can shift sooner, potentially gaining less energy per shift and spending mana faster. When hidden mana data is available, it requires enough mana for one shift before casting.
+
+An unbroken helm enchanted with Gift of Ferocity grants the Wolfsheart effect. SlashCat detects it and raises the thresholds by 20, to 40 for Normal and 59 for Aggressive; the power-shifting status shows when Wolfsheart is detected. Shifting remains blocked while prowling, clearcasting, or out of combat.
+
 ## Configurable, position-aware Shred
 
 SlashCat can use two optional DLL mods:
